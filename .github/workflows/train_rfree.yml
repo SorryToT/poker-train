@@ -80,6 +80,14 @@ jobs:
             mp6rfree_strategy.json
             mp6rfree_checkpoint.pkl
 
+      - name: Kaggle Deep CFR 도 확인 (끝나 있으면 다시 걸기)
+        # GitHub 예약 실행(매시)이 늦거나 빠질 때가 있어서, 50분마다 도는 이 학습이 끝날 때도 한 번 확인해요
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run kaggle_deep_cfr.yml --ref "${{ github.ref_name }}" --repo "${{ github.repository }}"
+
       - name: 다음 학습 이어서 시작
         if: success()
         env:
