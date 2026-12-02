@@ -34,6 +34,8 @@ jobs:
     env:
       KERNEL: mokyo99/poker-mp6-deep-cfr-v4
       CODE_DATASET: mokyo99/poker-mp6-deep-cfr-v4-code
+      # 노트북(내 컴퓨터)에서 학습한 체크포인트를 올린 데이터셋. 있으면 입력에 붙이고, 없으면 건너뜀
+      LAPTOP_DATASET: mokyo99/poker-mp6-deep-cfr-v4-laptop
       KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
       KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
       KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
@@ -77,18 +79,25 @@ jobs:
           echo "::error::지난 Kaggle 실행이 성공으로 끝나지 않았어요. 이어받을 파일이 없을 수 있어서 다시 걸지 않았어요. Kaggle 노트북 Logs 를 확인해 주세요."
           exit 1
 
-      - name: 노트북 받아서 '이어받기 확인' 넣고 다시 실행
+      - name: 노트북 받아서 '가장 많이 학습한 체크포인트 고르기' 넣고 다시 실행
         if: steps.status.outputs.action == 'relaunch'
         run: |
           [ -z "$KAGGLE_API_TOKEN" ] && unset KAGGLE_API_TOKEN
           mkdir nb && kaggle kernels pull "$KERNEL" -p nb -m
+          if kaggle datasets files "$LAPTOP_DATASET" >/dev/null 2>&1; then
+            echo "노트북 학습분 데이터셋 있음 -> 입력에 붙여요 (반복 횟수가 더 큰 쪽을 자동으로 골라요)"
+            export ADD_LAPTOP=1
+          fi
           python - <<'EOF'
           import json, glob, os
           meta_path = "nb/kernel-metadata.json"
           meta = json.load(open(meta_path, encoding="utf-8"))
           kernel = os.environ["KERNEL"]
           # 입력: 코드 데이터셋 + 이 노트북 자신의 지난 결과
-          meta["dataset_sources"] = sorted(set(meta.get("dataset_sources") or []) | {os.environ["CODE_DATASET"]})
+          ds = set(meta.get("dataset_sources") or []) | {os.environ["CODE_DATASET"]}
+          if os.environ.get("ADD_LAPTOP"):
+              ds.add(os.environ["LAPTOP_DATASET"])
+          meta["dataset_sources"] = sorted(ds)
           meta["kernel_sources"] = sorted(set(meta.get("kernel_sources") or []) | {kernel})
           meta["enable_internet"] = True
           meta["is_private"] = True
@@ -96,17 +105,29 @@ jobs:
 
           nb_path = os.path.join("nb", meta["code_file"])
           nb = json.load(open(nb_path, encoding="utf-8"))
-          guard = ("# [자동 실행 안전장치] 지난 결과(deep6_v4_nets.pt + buffers)가 없으면 처음부터 새로 학습되지 않게 멈춤\n"
-                   "import glob as _g\n"
-                   "_n = _g.glob('/kaggle/input/**/deep6_v4_nets.pt', recursive=True)\n"
-                   "_b = _g.glob('/kaggle/input/**/deep6_v4_buffers.npz', recursive=True)\n"
-                   "print('이어받을 파일:', _n, _b)\n"
-                   "assert _n and _b, '지난 학습 결과가 입력에 없어요 -> 처음부터 다시 하지 않게 멈춥니다'\n")
+          picker = (
+              "# [자동 실행] 입력에 들어온 체크포인트 중 반복 횟수가 가장 큰 것을 골라 /kaggle/working 에 복사\n"
+              "# (노트북에서 올린 학습분과 Kaggle 지난 결과가 같이 있어도 더 많이 학습한 쪽을 이어받아요)\n"
+              "import glob as _g, os as _o, shutil as _s, torch as _t\n"
+              "_best = None\n"
+              "for _n in _g.glob('/kaggle/input/**/deep6_v4_nets.pt', recursive=True):\n"
+              "    _b = _o.path.join(_o.path.dirname(_n), 'deep6_v4_buffers.npz')\n"
+              "    if not _o.path.exists(_b):\n"
+              "        print('저장소 파일 없음, 건너뜀:', _n); continue\n"
+              "    _it = int(_t.load(_n, map_location='cpu').get('iteration', 0))\n"
+              "    print('후보:', _n, '반복', _it)\n"
+              "    if _best is None or _it > _best[0]:\n"
+              "        _best = (_it, _n, _b)\n"
+              "assert _best, '지난 학습 결과가 입력에 없어요 -> 처음부터 다시 하지 않게 멈춥니다'\n"
+              "_o.makedirs('/kaggle/working', exist_ok=True)\n"
+              "_s.copy(_best[1], '/kaggle/working/deep6_v4_nets.pt')\n"
+              "_s.copy(_best[2], '/kaggle/working/deep6_v4_buffers.npz')\n"
+              "print('이어받을 체크포인트: 반복', _best[0], _best[1])\n")
           cells = nb["cells"]
-          if not any("자동 실행 안전장치" in "".join(c.get("source", "")) for c in cells):
-              idx = next(i for i, c in enumerate(cells) if "deep_cfr_mp_v4.py" in "".join(c.get("source", "")))
-              cells.insert(idx, {"cell_type": "code", "metadata": {}, "execution_count": None,
-                                 "outputs": [], "source": guard})
+          cells[:] = [c for c in cells if not any(t in "".join(c.get("source", "")) for t in ("자동 실행 안전장치", "[자동 실행] 입력에 들어온"))]
+          idx = next(i for i, c in enumerate(cells) if "deep_cfr_mp_v4.py 6" in "".join(c.get("source", "")))
+          cells.insert(idx, {"cell_type": "code", "metadata": {}, "execution_count": None,
+                             "outputs": [], "source": picker})
           src = [ "".join(c.get("source", "")) for c in cells if "deep_cfr_mp_v4.py" in "".join(c.get("source", ""))]
           print("학습 명령:", src)
           json.dump(nb, open(nb_path, "w", encoding="utf-8"), ensure_ascii=False)
