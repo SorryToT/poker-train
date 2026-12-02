@@ -1,13 +1,15 @@
 # Kaggle Deep CFR(poker-mp6-deep-cfr-v4) 를 50분씩 자동으로 이어서 다시 걸어 주는 워크플로
 #
-# 하는 일 (하루 5번, 한국 시간 09:05 / 11:05 / 13:05 / 15:05 / 17:05)
+# 하는 일 (매시 5분마다 확인 -> 끝나 있으면 바로 다음 50분을 걸어서 계속 이어달리기)
 #   1. Kaggle 노트북이 지금 돌고 있거나 대기 중이면 -> 아무것도 안 함
 #   2. 지난 실행이 성공으로 끝나 있으면 -> 같은 노트북을 새 버전으로 다시 실행 (지난 결과를 이어받아 50분 학습)
 #   3. 지난 실행이 실패/취소로 끝나 있으면 -> 다시 걸지 않고 이 워크플로를 '실패'로 표시 (메일로 알려 줌)
 #      (실패한 버전에는 이어받을 파일이 없어서, 그대로 다시 걸면 처음부터 새로 학습될 수 있기 때문)
 #
-# GPU 한도: Kaggle 은 일주일 30시간. 50분 x 하루 5번 x 7일 = 약 29시간이라 한도 안에 들어가요.
-#   횟수를 바꾸고 싶으면 아래 cron 줄을 고치면 돼요. (UTC 기준이라 한국 시간에서 9시간을 뺀 값)
+# [2026-12-02] CPU 로 돌려요 (Kaggle 노트북 설정 Accelerator = None).
+#   이 학습은 시간의 96%가 판 돌리기(CPU 일)라 GPU 덕을 거의 못 봐요. CPU 는 GPU 대기 줄도, 주간 30시간 한도도 없어요.
+#   GPU 로 바꾸고 싶으면 Kaggle 노트북 설정에서 Accelerator 를 바꾸면 돼요 (이 워크플로는 노트북 설정을 그대로 따라요).
+#   확인 간격을 바꾸려면 아래 cron 줄을 고치면 돼요. (UTC 기준)
 #
 # 처음 한 번만 설정 (저장소 Settings -> Secrets and variables -> Actions -> New repository secret)
 #   KAGGLE_API_TOKEN : Kaggle Settings -> API -> 'Generate New Token' 으로 받은 토큰
@@ -18,7 +20,7 @@ name: kaggle-deep-cfr
 
 on:
   schedule:
-    - cron: "5 0,2,4,6,8 * * *"   # 한국 시간 09:05, 11:05, 13:05, 15:05, 17:05
+    - cron: "5 * * * *"           # 매시 5분
   workflow_dispatch:
 
 concurrency:
@@ -88,7 +90,6 @@ jobs:
           # 입력: 코드 데이터셋 + 이 노트북 자신의 지난 결과
           meta["dataset_sources"] = sorted(set(meta.get("dataset_sources") or []) | {os.environ["CODE_DATASET"]})
           meta["kernel_sources"] = sorted(set(meta.get("kernel_sources") or []) | {kernel})
-          meta["enable_gpu"] = True
           meta["enable_internet"] = True
           meta["is_private"] = True
           json.dump(meta, open(meta_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
