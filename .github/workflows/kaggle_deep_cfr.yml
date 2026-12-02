@@ -1,0 +1,115 @@
+# Kaggle Deep CFR(poker-mp6-deep-cfr-v4) 를 50분씩 자동으로 이어서 다시 걸어 주는 워크플로
+#
+# 하는 일 (하루 5번, 한국 시간 09:05 / 11:05 / 13:05 / 15:05 / 17:05)
+#   1. Kaggle 노트북이 지금 돌고 있거나 대기 중이면 -> 아무것도 안 함
+#   2. 지난 실행이 성공으로 끝나 있으면 -> 같은 노트북을 새 버전으로 다시 실행 (지난 결과를 이어받아 50분 학습)
+#   3. 지난 실행이 실패/취소로 끝나 있으면 -> 다시 걸지 않고 이 워크플로를 '실패'로 표시 (메일로 알려 줌)
+#      (실패한 버전에는 이어받을 파일이 없어서, 그대로 다시 걸면 처음부터 새로 학습될 수 있기 때문)
+#
+# GPU 한도: Kaggle 은 일주일 30시간. 50분 x 하루 5번 x 7일 = 약 29시간이라 한도 안에 들어가요.
+#   횟수를 바꾸고 싶으면 아래 cron 줄을 고치면 돼요. (UTC 기준이라 한국 시간에서 9시간을 뺀 값)
+#
+# 처음 한 번만 설정 (저장소 Settings -> Secrets and variables -> Actions -> New repository secret)
+#   KAGGLE_API_TOKEN : Kaggle Settings -> API -> 'Generate New Token' 으로 받은 토큰
+#   (예전 방식 kaggle.json 을 쓰면 대신 KAGGLE_USERNAME, KAGGLE_KEY 두 개를 넣어도 돼요)
+#
+# 멈추고 싶으면: Actions 탭 -> kaggle-deep-cfr -> 오른쪽 위 ... -> Disable workflow
+name: kaggle-deep-cfr
+
+on:
+  schedule:
+    - cron: "5 0,2,4,6,8 * * *"   # 한국 시간 09:05, 11:05, 13:05, 15:05, 17:05
+  workflow_dispatch:
+
+concurrency:
+  group: kaggle-deep-cfr
+  cancel-in-progress: false
+
+jobs:
+  relaunch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      KERNEL: mokyo99/poker-mp6-deep-cfr-v4
+      CODE_DATASET: mokyo99/poker-mp6-deep-cfr-v4-code
+      KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+      KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+      KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Kaggle 도구 설치
+        run: pip install --quiet --upgrade kaggle
+
+      - name: 키가 들어 있는지 확인
+        run: |
+          if [ -z "$KAGGLE_API_TOKEN" ] && { [ -z "$KAGGLE_USERNAME" ] || [ -z "$KAGGLE_KEY" ]; }; then
+            echo "::error::KAGGLE_API_TOKEN (또는 KAGGLE_USERNAME + KAGGLE_KEY) 비밀값이 없어요. 파일 맨 위 설명대로 넣어 주세요."
+            exit 1
+          fi
+
+      - name: 지금 상태 확인
+        id: status
+        run: |
+          [ -z "$KAGGLE_API_TOKEN" ] && unset KAGGLE_API_TOKEN
+          OUT=$(kaggle kernels status "$KERNEL" 2>&1) || { echo "$OUT"; exit 1; }
+          echo "$OUT"
+          S=$(echo "$OUT" | tr 'A-Z' 'a-z')
+          if echo "$S" | grep -qE "running|queued"; then
+            echo "action=skip" >> "$GITHUB_OUTPUT"
+          elif echo "$S" | grep -q "complete"; then
+            echo "action=relaunch" >> "$GITHUB_OUTPUT"
+          else
+            echo "action=stop" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 돌고 있음 -> 그대로 둠
+        if: steps.status.outputs.action == 'skip'
+        run: echo "Kaggle 학습이 돌고 있거나 GPU 를 기다리는 중이에요. 이번엔 아무것도 안 해요."
+
+      - name: 지난 실행이 실패/취소 -> 멈추고 알림
+        if: steps.status.outputs.action == 'stop'
+        run: |
+          echo "::error::지난 Kaggle 실행이 성공으로 끝나지 않았어요. 이어받을 파일이 없을 수 있어서 다시 걸지 않았어요. Kaggle 노트북 Logs 를 확인해 주세요."
+          exit 1
+
+      - name: 노트북 받아서 '이어받기 확인' 넣고 다시 실행
+        if: steps.status.outputs.action == 'relaunch'
+        run: |
+          [ -z "$KAGGLE_API_TOKEN" ] && unset KAGGLE_API_TOKEN
+          mkdir nb && kaggle kernels pull "$KERNEL" -p nb -m
+          python - <<'EOF'
+          import json, glob, os
+          meta_path = "nb/kernel-metadata.json"
+          meta = json.load(open(meta_path, encoding="utf-8"))
+          kernel = os.environ["KERNEL"]
+          # 입력: 코드 데이터셋 + 이 노트북 자신의 지난 결과
+          meta["dataset_sources"] = sorted(set(meta.get("dataset_sources") or []) | {os.environ["CODE_DATASET"]})
+          meta["kernel_sources"] = sorted(set(meta.get("kernel_sources") or []) | {kernel})
+          meta["enable_gpu"] = True
+          meta["enable_internet"] = True
+          meta["is_private"] = True
+          json.dump(meta, open(meta_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+          nb_path = os.path.join("nb", meta["code_file"])
+          nb = json.load(open(nb_path, encoding="utf-8"))
+          guard = ("# [자동 실행 안전장치] 지난 결과(deep6_v4_nets.pt + buffers)가 없으면 처음부터 새로 학습되지 않게 멈춤\n"
+                   "import glob as _g\n"
+                   "_n = _g.glob('/kaggle/input/**/deep6_v4_nets.pt', recursive=True)\n"
+                   "_b = _g.glob('/kaggle/input/**/deep6_v4_buffers.npz', recursive=True)\n"
+                   "print('이어받을 파일:', _n, _b)\n"
+                   "assert _n and _b, '지난 학습 결과가 입력에 없어요 -> 처음부터 다시 하지 않게 멈춥니다'\n")
+          cells = nb["cells"]
+          if not any("자동 실행 안전장치" in "".join(c.get("source", "")) for c in cells):
+              idx = next(i for i, c in enumerate(cells) if "deep_cfr_mp_v4.py" in "".join(c.get("source", "")))
+              cells.insert(idx, {"cell_type": "code", "metadata": {}, "execution_count": None,
+                                 "outputs": [], "source": guard})
+          src = [ "".join(c.get("source", "")) for c in cells if "deep_cfr_mp_v4.py" in "".join(c.get("source", ""))]
+          print("학습 명령:", src)
+          json.dump(nb, open(nb_path, "w", encoding="utf-8"), ensure_ascii=False)
+          EOF
+          cat nb/kernel-metadata.json
+          kaggle kernels push -p nb
+          echo "새 버전으로 다시 걸었어요. (GPU 차례가 오면 시작돼요)"
