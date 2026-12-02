@@ -1,8 +1,8 @@
 # 6인 AI 를 '레이즈 제한 없음' 규칙(MP_MAX_RAISES=0)으로 계속 이어서 학습해요.
 # - 한 번 시작하면 끝날 때마다 스스로 다음 학습을 이어서 시작해요 (실패하면 거기서 멈춤)
 # - 한국 시간 낮(09~17시)에는 40분씩, 저녁·밤(17시~다음날 09시)에는 5시간 20분씩 길게 학습해요
-# - 매일 한국 시간 17:17 에도 한 번 확인해서 멈춰 있으면 다시 시작해요
-# - 멈추고 싶으면: Actions 탭 -> train-rfree -> 오른쪽 위 ... -> Disable workflow (그리고 실행 중인 건 Cancel)
+# - 중간에 끊기면 train-rfree-watchdog(지킴이)가 1시간 안에 다시 시작해요
+# - 멈추고 싶으면: Actions 탭 -> train-rfree -> 오른쪽 위 ... -> Disable workflow (그리고 실행 중인 건 Cancel). 지킴이는 이걸 보고 알아서 쉬어요
 # - 결과: 실행 기록의 Artifacts 에서 mp6rfree-result (mp6rfree_strategy.json). 기존 mp6 와는 규칙이 달라 서로 합칠 수 없어요
 name: train-rfree
 
