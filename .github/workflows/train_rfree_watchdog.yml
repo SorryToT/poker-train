@@ -1,0 +1,37 @@
+# train-rfree 가 멈춰 있으면 다시 시작해 주는 '지킴이'
+# - 1시간마다 확인해서, train-rfree 실행이 하나도 안 돌고(대기 중도 없고) 있으면 새로 시작해요
+# - GitHub 쪽 컴퓨터가 꺼지거나 실행이 중간에 실패해서 이어달리기가 끊겨도, 최대 1시간 안에 다시 이어져요
+# - train-rfree 를 Disable 해 두면 지킴이도 아무것도 하지 않아요 (멈추려면 train-rfree 만 Disable 하면 됨)
+name: train-rfree-watchdog
+
+on:
+  schedule:
+    - cron: "41 * * * *"      # 매시 41분
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 멈춰 있으면 다시 시작
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          STATE=$(gh api "repos/$REPO/actions/workflows/train_rfree.yml" --jq .state)
+          if [ "$STATE" != "active" ]; then
+            echo "train-rfree 가 꺼져 있어요 ($STATE) -> 아무것도 안 함"
+            exit 0
+          fi
+          RUNNING=$(gh run list --repo "$REPO" --workflow train_rfree.yml --limit 20 \
+                    --json status --jq '[.[] | select(.status != "completed")] | length')
+          if [ "$RUNNING" -gt 0 ]; then
+            echo "학습이 돌고 있어요 (실행/대기 $RUNNING 개) -> 그대로 둠"
+          else
+            echo "학습이 멈춰 있어요 -> 다시 시작"
+            gh workflow run train_rfree.yml --repo "$REPO" --ref main
+          fi
