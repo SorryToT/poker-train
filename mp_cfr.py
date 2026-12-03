@@ -31,7 +31,9 @@ from mp_engine import (ALLIN, CALL, POT, TAG, bucket_labels, deal, hand_ranks, i
                        start_state, step)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SAVE_EVERY = 5 * 60
+# 중간 저장 간격(초). 환경변수 MP_SAVE_EVERY 로 바꿀 수 있어요. 0 이면 중간 저장 안 함 (끝날 때만 저장).
+# GitHub Actions 에서는 실행이 죽으면 컴퓨터째 사라져서 중간 저장 파일도 같이 사라져요 -> 0 으로 두는 게 이득 (저장 1번에 3~7분 걸림)
+SAVE_EVERY = int(os.environ.get("MP_SAVE_EVERY", str(5 * 60)))
 
 nodes = {}
 iterations_done = 0
@@ -142,7 +144,7 @@ def train_for(minutes):
             last_print = now
             print(f"  [{N_PLAYERS}인] {iterations_done:,}판 학습 (이번 실행 {iterations_done - start_iter:,}판, "
                   f"정보집합 {len(nodes):,}개, 남은 시간 {max(0, end - now) / 60:.1f}분)")
-        if now - last_save > SAVE_EVERY:
+        if SAVE_EVERY > 0 and now - last_save > SAVE_EVERY:
             last_save = now
             save_all()
     print(f"이번 실행: {iterations_done - start_iter:,}판, {time.time() - t0:.0f}초")
@@ -172,17 +174,25 @@ def load_checkpoint():
 
 
 def save_all():
+    """학습 상태(pkl)와 전략(json)을 저장해요.
+    [2026-12-03] 메모리를 적게 쓰게 바꿨어요 (정보집합 2천만 개가 넘으면서 저장 중에 GitHub 컴퓨터가 메모리 부족으로 죽었어요)
+    - pickle 의 '같은 물건 기억' 기능(memo)을 꺼서 2천만 개 목록을 따로 들고 있지 않게 해요 (서로 가리키는 물건이 없어서 안전해요)
+    - 전략 json 은 큰 사전을 한 번에 만들지 않고, 한 줄씩 바로 파일에 써요"""
     ck, st = paths(N_PLAYERS)
     with open(ck + ".tmp", "wb") as f:
-        pickle.dump({"nodes": nodes, "iterations": iterations_done, "players": N_PLAYERS, "linear": linear}, f)
+        p = pickle.Pickler(f, protocol=pickle.HIGHEST_PROTOCOL)
+        p.fast = True
+        p.dump({"nodes": nodes, "iterations": iterations_done, "players": N_PLAYERS, "linear": linear})
     os.replace(ck + ".tmp", ck)
-    strategy = {}
-    for key, (_, strat_sum) in nodes.items():
-        total = sum(strat_sum)
-        if total > 0:
-            strategy[key] = [round(s / total, 3) for s in strat_sum]
     with open(st + ".tmp", "w", encoding="utf-8") as f:
-        json.dump({"iterations": iterations_done, "players": N_PLAYERS, "strategy": strategy}, f)
+        f.write('{"iterations": %d, "players": %d, "strategy": {' % (iterations_done, N_PLAYERS))
+        first = True
+        for key, (_, strat_sum) in nodes.items():
+            total = sum(strat_sum)
+            if total > 0:
+                f.write(("" if first else ", ") + json.dumps(key) + ": " + json.dumps([round(s / total, 3) for s in strat_sum]))
+                first = False
+        f.write("}}")
     os.replace(st + ".tmp", st)
     print(f"  [저장] {N_PLAYERS}인 {iterations_done:,}판 학습분, 정보집합 {len(nodes):,}개")
 
