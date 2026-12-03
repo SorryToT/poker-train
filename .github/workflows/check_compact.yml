@@ -1,0 +1,56 @@
+# mp_cfr_compact.py 확인용 (한 번만 돌려 보는 시험, 학습 중인 것과 캐시는 건드리지 않아요) [2026-12-03]
+# 1. 지정한 train-rfree 실행의 결과(예전 형식 체크포인트 + 전략 파일)를 받아요
+# 2. 새 형식으로 바꾸고 숫자 지문·전략 파일이 원래와 같은지 비교해요 (check_compact_convert.py)
+# 3. 새 형식 체크포인트를 새로 불러와서 지문이 같은지 + 5분 학습해 보고 최대 메모리를 재요
+name: check-compact
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "비교할 train-rfree 실행 번호 (그 실행의 mp6rfree-result 를 받아요)"
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 결과 파일 받기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ github.event.inputs.run_id }}" --repo "${{ github.repository }}" -n mp6rfree-result -D art
+          ls -la art
+      - name: 새 형식으로 바꾸고 비교
+        env:
+          MP_MAX_RAISES: "0"
+        run: /usr/bin/time -v python -u check_compact_convert.py art/mp6rfree_checkpoint.pkl art/mp6rfree_strategy.json conv 2>&1 | grep -vE "^\s+(Average|Exit|Swaps|File|Socket|Signals|Page size|Volun|Invol|Major|Minor|Percent|System|User|Elapsed \(wall)" 
+      - name: 새 형식 다시 불러와서 지문 확인 + 5분 학습
+        env:
+          MP_MAX_RAISES: "0"
+          MP_SAVE_EVERY: "0"
+        run: |
+          rm -f art/mp6rfree_checkpoint.pkl
+          cp mp_cfr_compact.py mp_engine.py holdem_engine.py conv/
+          cd conv
+          python - <<'PY'
+          import hashlib, pickle, resource
+          d = pickle.load(open("mp6rfree_checkpoint.pkl", "rb"))
+          h = hashlib.sha256()
+          for key, p in d["nodes"].items():
+              off, k = p >> 4, p & 15
+              h.update(key.encode()); h.update(d["R"][off:off + k].tobytes()); h.update(d["S"][off:off + k].tobytes())
+          same = h.hexdigest() == open("fingerprint.txt").read().strip()
+          print(f"[확인 4] 다시 불러온 새 형식 지문 같음: {same}, 정보집합 {len(d['nodes']):,}개, 최대 메모리 {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024:,}MB")
+          assert same
+          PY
+          /usr/bin/time -v python -u mp_cfr_compact.py 6 5 --no-report 2>&1 | grep -E "불러옴|이번 실행|저장|Maximum resident"
