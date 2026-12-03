@@ -26,8 +26,11 @@ from holdem_engine import (BOARD_COUNT, STREET_NAMES, bucket_labels, card_str, e
 import random
 
 FOLD, CALL, HALF, POT, ALLIN = "f", "c", "h", "p", "a"
-STACK = 200
 BB = 2
+# [2026-12-03] 시작 스택(bb). 기본 100bb (200칩). 짧은 스택 테이블용으로 따로 학습하려면 MP_STACK_BB=40 처럼 바꿔요.
+# 스택이 다르면 전략 파일을 섞을 수 없어서 파일 이름에 꼬리표가 붙어요 (예: mp6rfree40bb_strategy.json)
+STACK_BB = int(os.environ.get("MP_STACK_BB", "100"))
+STACK = STACK_BB * BB
 # 스트리트당 레이즈 최대 횟수. 기본 2 (기존 학습 결과와 같은 규칙).
 # 실전에 더 가까운 규칙으로 따로 학습/비교하려면 환경변수로 바꿔요. 예) Windows: set MP_MAX_RAISES=4  (0 이면 제한 없음)
 # 규칙이 다르면 행동 기록이 달라서 전략 파일을 서로 섞을 수 없어요 -> 파일 이름에 r4 같은 꼬리표(TAG)가 붙어요.
@@ -36,6 +39,8 @@ MAX_RAISES = int(os.environ.get("MP_MAX_RAISES", "2"))
 TAG = "" if MAX_RAISES == 2 else ("rfree" if MAX_RAISES == 0 else f"r{MAX_RAISES}")
 if MAX_RAISES == 0:
     MAX_RAISES = 99
+if STACK_BB != 100:
+    TAG += f"{STACK_BB}bb"
 FRACTIONS = {HALF: 0.5, POT: 1.0}
 RAISE_ACTIONS = (HALF, POT, ALLIN)
 
