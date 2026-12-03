@@ -1,0 +1,95 @@
+# 6인 AI 를 '40bb 짧은 스택' + '레이즈 제한 없음' 규칙으로 따로 학습해요. [2026-12-03]
+# - PokerNow 처럼 스택이 30~50bb 인 테이블용 (기존 train-rfree 는 100bb)
+# - 이어달리기·시간 규칙은 train-rfree 와 같아요. 결과: Artifacts 의 mp6rfree40bb-result (mp6rfree40bb_strategy.json)
+# - 멈추고 싶으면: Actions 탭 -> train-rfree40 -> ... -> Disable workflow
+name: train-rfree40
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "학습 시간(분). 비워두면 시간대에 맞춰 자동 (낮 09~17시 40분 / 그 외 320분)"
+        required: false
+        default: ""
+  schedule:
+    - cron: "23 8 * * *"      # 매일 한국 시간 17:23 (UTC 08:23)
+
+concurrency:
+  group: train-rfree40
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write              # 다음 학습을 스스로 시작하려고 필요해요
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: 다음 학습 먼저 예약 (이번 실행이 죽어도 이어지게)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          FAILS=$(gh run list --repo "$REPO" --workflow train_rfree40.yml --status completed --limit 3 \
+                  --json conclusion --jq '[.[] | select(.conclusion == "failure")] | length')
+          if [ "$FAILS" -ge 3 ]; then
+            echo "::warning::최근 3번 연속 실패라 다음 학습을 예약하지 않아요. 원인을 확인한 뒤 Actions 에서 다시 시작해 주세요."
+          else
+            gh workflow run train_rfree40.yml --ref "${{ github.ref_name }}" --repo "$REPO"
+            echo "다음 학습을 대기 줄에 올렸어요 (이번 실행이 끝나거나 죽으면 시작돼요)"
+          fi
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 이번 학습 시간 정하기
+        id: plan
+        run: |
+          H=$((10#$(TZ=Asia/Seoul date +%H)))
+          INPUT="${{ github.event.inputs.minutes }}"
+          if [ -n "$INPUT" ]; then
+            M="$INPUT"
+          elif [ "$H" -ge 9 ] && [ "$H" -lt 17 ]; then
+            M=40      # 낮(09~17시): 짧게 나눠서
+          else
+            M=320     # 저녁·밤(17시~다음날 9시): 길게
+          fi
+          echo "한국 시간 ${H}시 -> ${M}분 학습"
+          echo "minutes=$M" >> "$GITHUB_OUTPUT"
+
+      - name: 이전 학습분 불러오기
+        uses: actions/cache/restore@v4
+        with:
+          path: mp6rfree40bb_checkpoint.pkl
+          key: mp6rfree40bb-ckpt-${{ github.run_id }}
+          restore-keys: mp6rfree40bb-ckpt-
+
+      - name: 학습
+        id: fit
+        env:
+          MP_MAX_RAISES: "0"
+          MP_STACK_BB: "40"
+          MP_SAVE_EVERY: "0"      # 중간 저장 안 함 (실행이 죽으면 어차피 같이 사라지고, 저장 1번에 3~7분 걸려서 학습 시간만 잡아먹어요)
+        run: python -u mp_cfr.py 6 ${{ steps.plan.outputs.minutes }} --no-report
+
+      - name: 학습 상태 저장
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: mp6rfree40bb_checkpoint.pkl
+          key: mp6rfree40bb-ckpt-${{ github.run_id }}
+
+      - name: 결과 파일 올리기
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp6rfree40bb-result
+          retention-days: 7
+          path: |
+            mp6rfree40bb_strategy.json
+            mp6rfree40bb_checkpoint.pkl
